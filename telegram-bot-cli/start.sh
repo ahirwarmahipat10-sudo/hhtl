@@ -6,7 +6,7 @@ cd "${APP_DIR}"
 
 echo "=================================================="
 echo "  telegram-bot-cli — Live Telegram Bot Panel"
-echo "  Default Bot: @enable_proud_33_bot"
+echo "  Bots: [1] @enable_proud_33_bot  |  [2] @Onishfhbot"
 echo "=================================================="
 
 # Pick python3 or python (works on Termux, Kali Linux, Ubuntu, macOS)

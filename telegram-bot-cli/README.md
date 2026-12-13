@@ -1,10 +1,12 @@
-# telegram-bot-cli — Live Telegram Bot Chat CLI (@enable_proud_33_bot)
+# telegram-bot-cli — Live Telegram Dual-Bot Chat CLI
 
 Ready-to-upload GitHub repository that runs on **Termux (Android)**, **Kali Linux**, **macOS**, and **Windows**.
 
-- Target bot is pre-set by default to **`@enable_proud_33_bot`** (setup never asks for a bot username).
-- On first start, asks one-by-one for your personal **`API_ID`** and **`API_HASH`** (from https://my.telegram.org) and logs in once with your Phone + Telegram OTP.
-- Opens a **real-time chat command panel**: type ANY command or random text message, it goes straight from your Telegram account to `@enable_proud_33_bot`, and every reply streams live into your terminal!
+- Built-in Bot Selector after Telegram OTP login:
+  - **`[1]` `@enable_proud_33_bot`**
+  - **`[2]` `@Onishfhbot`**
+- On first start, asks one-by-one for your personal **`API_ID`** and **`API_HASH`** (from https://my.telegram.org), verifies your Telegram account once with Phone + OTP, then shows the **`1 / 2`** bot menu.
+- Type **`1`** or **`2`** to pick your bot, then send ANY command or random text message and read every reply live in your terminal!
 
 ---
 
@@ -36,12 +38,13 @@ start.bat
 ---
 
 ## Live Chat Panel Commands
-Once connected (`you -> @enable_proud_33_bot>`), type **anything** and press Enter:
+After typing **`1`** or **`2`**, type **anything** and press Enter:
 - Any slash command: `/start`, `/help`, `/status`
 - Any random text message: `hello`, `12345`, etc.
+- `!switch` — Open the `[1] @enable_proud_33_bot / [2] @Onishfhbot` menu anytime to switch bots
 - `!click 1` — Press inline keyboard button #1 on the bot's latest reply
 - `!history` — Show the last 5 messages in chat
-- `!target @other_bot` — Optionally switch bot mid-session
+- `!reset` — Clear saved `.env` and session to re-login
 - `exit` — Disconnect cleanly
 
 One-shot single command anytime:
