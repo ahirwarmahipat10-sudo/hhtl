@@ -1,0 +1,29 @@
+{
+  "version": 3,
+  "presets": [
+    {
+      "alias": "start",
+      "label": "Start Bot Chat",
+      "category": "basic",
+      "payload": "/start",
+      "wait_for_reply": true,
+      "description": "Sends /start from your Telegram account to @enable_proud_33_bot."
+    },
+    {
+      "alias": "help",
+      "label": "Bot Help Menu",
+      "category": "basic",
+      "payload": "/help",
+      "wait_for_reply": true,
+      "description": "Requests the help menu from @enable_proud_33_bot."
+    },
+    {
+      "alias": "status",
+      "label": "Check Bot Status",
+      "category": "query",
+      "payload": "/status",
+      "wait_for_reply": true,
+      "description": "Checks current status from @enable_proud_33_bot."
+    }
+  ]
+}
