@@ -20,13 +20,30 @@ import datetime
 import getpass
 import json
 import os
+import re
 import sys
 from pathlib import Path
 from typing import Any
 
+# Prevent Windows CMD cp1252 crashes on Telegram emojis / Hindi / Unicode replies
+for _stream in (sys.stdout, sys.stderr):
+    try:
+        _stream.reconfigure(encoding="utf-8", errors="replace")
+    except Exception:
+        pass
+
 from dotenv import load_dotenv
 from telethon import TelegramClient, events
-from telethon.errors import FloodWaitError, RPCError
+from telethon.errors import (
+    ApiIdInvalidError,
+    FloodWaitError,
+    PasswordHashInvalidError,
+    PhoneCodeExpiredError,
+    PhoneCodeInvalidError,
+    PhoneNumberInvalidError,
+    RPCError,
+    SessionPasswordNeededError,
+)
 
 BASE_DIR = Path(__file__).resolve().parent
 ENV_FILE = BASE_DIR / ".env"
@@ -42,6 +59,22 @@ def parse_bool(value: str | None, default: bool) -> bool:
     if value is None:
         return default
     return value.strip().lower() in {"1", "true", "yes", "on"}
+
+
+def normalize_phone(raw: str) -> str:
+    cleaned = re.sub(r"[\s\-()]", "", raw.strip())
+    if not cleaned:
+        return ""
+    if cleaned.startswith("00"):
+        cleaned = "+" + cleaned[2:]
+    elif not cleaned.startswith("+"):
+        if cleaned.startswith("0") and len(cleaned) == 11:
+            cleaned = DEFAULT_COUNTRY_CODE + cleaned[1:]
+        elif len(cleaned) == 10 and cleaned.isdigit():
+            cleaned = DEFAULT_COUNTRY_CODE + cleaned
+        elif cleaned.isdigit():
+            cleaned = "+" + cleaned
+    return cleaned
 
 
 def save_env_file(api_id: str, api_hash: str) -> None:
@@ -61,35 +94,38 @@ def save_env_file(api_id: str, api_hash: str) -> None:
         pass
 
 
+def prompt_for_api_keys() -> tuple[int, str, str, str]:
+    print("==================================================")
+    print(f"  First-Time Setup (Target Bot: {DEFAULT_TARGET_BOT})")
+    print("  Get API_ID & API_HASH at: https://my.telegram.org")
+    print("==================================================\n")
+
+    while True:
+        api_id_raw = input("Step 1/2 - Enter your Telegram API_ID (numbers only): ").strip()
+        if api_id_raw.isdigit() and 4 <= len(api_id_raw) <= 12:
+            break
+        print("  Invalid API_ID. Enter only digits from my.telegram.org.\n")
+
+    while True:
+        api_hash = input("Step 2/2 - Paste your Telegram API_HASH: ").strip()
+        if re.fullmatch(r"[a-fA-F0-9]{16,64}", api_hash):
+            break
+        print("  Invalid API_HASH. Copy the exact 32-character hex api_hash from my.telegram.org (no spaces).\n")
+
+    save_env_file(api_id_raw, api_hash)
+    print(f"\nSaved .env locally! Default bot locked to {DEFAULT_TARGET_BOT}.\n")
+    return int(api_id_raw), api_hash, DEFAULT_TARGET_BOT, DEFAULT_SESSION_NAME
+
+
 def ensure_credentials() -> tuple[int, str, str, str]:
-    load_dotenv(ENV_FILE)
+    load_dotenv(ENV_FILE, override=True)
     api_id_raw = os.getenv("TELEGRAM_API_ID", "").strip()
     api_hash = os.getenv("TELEGRAM_API_HASH", "").strip()
     target_bot = os.getenv("TARGET_BOT_USERNAME", DEFAULT_TARGET_BOT).strip() or DEFAULT_TARGET_BOT
     session_name = os.getenv("SESSION_NAME", DEFAULT_SESSION_NAME).strip() or DEFAULT_SESSION_NAME
 
-    if not api_id_raw.isdigit() or not api_hash or "REPLACE_WITH" in api_hash:
-        print("==================================================")
-        print(f"  First-Time Setup (Target Bot: {DEFAULT_TARGET_BOT})")
-        print("  Get API_ID & API_HASH at: https://my.telegram.org")
-        print("==================================================\n")
-
-        while True:
-            api_id_raw = input("Step 1/2 - Enter your Telegram API_ID (numbers only): ").strip()
-            if api_id_raw.isdigit() and 4 <= len(api_id_raw) <= 12:
-                break
-            print("  Invalid API_ID. Please enter only digits from my.telegram.org.\n")
-
-        while True:
-            api_hash = input("Step 2/2 - Paste your Telegram API_HASH: ").strip()
-            if len(api_hash) >= 16:
-                break
-            print("  Invalid API_HASH. Please paste the full hex string from my.telegram.org.\n")
-
-        save_env_file(api_id_raw, api_hash)
-        print(f"\nSaved .env locally! Default bot locked to {DEFAULT_TARGET_BOT}.\n")
-        target_bot = DEFAULT_TARGET_BOT
-        session_name = DEFAULT_SESSION_NAME
+    if not api_id_raw.isdigit() or not re.fullmatch(r"[a-fA-F0-9]{16,64}", api_hash):
+        return prompt_for_api_keys()
 
     if not target_bot.startswith("@"):
         target_bot = f"@{target_bot}"
@@ -123,49 +159,127 @@ def extract_buttons(msg: Any) -> list[Any]:
     return flat
 
 
+def safe_print(text: str, end: str = "\n", flush: bool = False) -> None:
+    try:
+        print(text, end=end, flush=flush)
+    except UnicodeEncodeError:
+        encoded = text.encode("ascii", errors="replace").decode("ascii")
+        print(encoded, end=end, flush=flush)
+
+
 def render_bot_message(target: str, msg: Any, max_lines: int, edited: bool = False) -> list[Any]:
-    text = msg.raw_text or "(media / non-text reply)"
+    text = msg.raw_text or "(media / file reply)"
     tag = "UPDATED REPLY" if edited else "REPLY"
     ts = datetime.datetime.now().strftime("%H:%M:%S")
-    print(f"\n[{ts}] {tag} from {target}:")
-    print("--------------------------------------------------")
-    print(clip_reply(text, max_lines))
+    safe_print(f"\n[{ts}] {tag} from {target}:")
+    safe_print("--------------------------------------------------")
+    safe_print(clip_reply(text, max_lines))
     buttons = extract_buttons(msg)
     if buttons:
-        print("--------------------------------------------------")
-        print("Buttons (type '!click <number>' to press):")
+        safe_print("--------------------------------------------------")
+        safe_print("Buttons (type '!click <number>' to press):")
         for idx, btn in enumerate(buttons, start=1):
-            print(f"  [{idx}] {getattr(btn, 'text', str(btn))}")
-    print("--------------------------------------------------")
+            safe_print(f"  [{idx}] {getattr(btn, 'text', str(btn))}")
+    safe_print("--------------------------------------------------", flush=True)
     return buttons
 
 
-async def ensure_logged_in(client: TelegramClient) -> Any:
-    await client.connect()
-    if not await client.is_user_authorized():
-        print("--------------------------------------------------")
-        print("  One-Time Account Verification (Required once by Telegram)")
-        print("  API_ID & API_HASH only identify the app — verify your")
-        print("  phone + OTP once so messages send from YOUR Telegram ID.")
-        print("  Saved locally so you will NOT be asked again.")
-        print("--------------------------------------------------\n")
-        await client.start(
-            phone=lambda: input(
+async def connect_and_authorize() -> tuple[TelegramClient, Any, str]:
+    while True:
+        api_id, api_hash, target_bot, session_name = ensure_credentials()
+        client = TelegramClient(str(BASE_DIR / session_name), api_id, api_hash)
+
+        try:
+            await client.connect()
+        except Exception as exc:
+            safe_print(f"Network/Connection error connecting to Telegram: {exc}")
+            safe_print("Check your internet connection (or disable VPN/proxy) and retry.")
+            sys.exit(1)
+
+        if await client.is_user_authorized():
+            me = await client.get_me()
+            return client, me, target_bot
+
+        safe_print("--------------------------------------------------")
+        safe_print("  One-Time Telegram Account Verification")
+        safe_print("  Enter your Telegram phone number + OTP once.")
+        safe_print("  Session saves locally — you will NOT be asked again.")
+        safe_print("--------------------------------------------------\n")
+
+        restart_keys = False
+        while True:
+            raw_phone = input(
                 f"Enter your Telegram phone number (example {DEFAULT_COUNTRY_CODE}9876543210): "
-            ).strip(),
-            code_callback=lambda: input(
-                "Enter the 5-digit OTP sent to your Telegram app: "
-            ).strip(),
-            password=lambda: getpass.getpass(
-                "Enter your Telegram 2FA password (hidden): "
-            ),
-        )
-    me = await client.get_me()
-    return me
+            )
+            phone = normalize_phone(raw_phone)
+            if not phone or len(phone) < 10:
+                safe_print("  Invalid phone format. Include country code, e.g. +919876543210\n")
+                continue
+
+            safe_print(f"  Sending login code to {phone} ...")
+            try:
+                sent_code = await client.send_code_request(phone)
+                break
+            except ApiIdInvalidError:
+                safe_print("\nERROR: Telegram rejected your API_ID / API_HASH (ApiIdInvalidError).")
+                safe_print("Clearing .env so you can re-enter the exact API_ID and API_HASH from my.telegram.org.\n")
+                await client.disconnect()
+                try:
+                    ENV_FILE.unlink(missing_ok=True)
+                except OSError:
+                    pass
+                restart_keys = True
+                break
+            except PhoneNumberInvalidError:
+                safe_print(f"  ERROR: '{phone}' is not recognized by Telegram. Check digits & country code (e.g. +91...).\n")
+            except FloodWaitError as exc:
+                safe_print(f"  ERROR: Telegram rate-limited login attempts. Wait {exc.seconds} seconds and try again.\n")
+                await client.disconnect()
+                sys.exit(1)
+            except RPCError as exc:
+                safe_print(f"  Telegram error while sending code: {exc}\n")
+
+        if restart_keys:
+            continue
+
+        safe_print("  Code sent! Open your Telegram app (chat from 'Telegram') to read the 5-digit code.\n")
+
+        while True:
+            code = re.sub(r"\s+", "", input("Enter the 5-digit OTP code from Telegram: ").strip())
+            if not code:
+                continue
+            try:
+                await client.sign_in(phone=phone, code=code, phone_code_hash=sent_code.phone_code_hash)
+                break
+            except PhoneCodeInvalidError:
+                safe_print("  Wrong OTP code. Check Telegram app and try again.\n")
+            except PhoneCodeExpiredError:
+                safe_print("  OTP expired. Restarting login to request a fresh code...\n")
+                await client.disconnect()
+                restart_keys = True
+                break
+            except SessionPasswordNeededError:
+                safe_print("\n  Two-Step Verification (Cloud Password) is enabled on your Telegram account.")
+                while True:
+                    pw = getpass.getpass("  Enter your Telegram 2FA password (hidden): ")
+                    try:
+                        await client.sign_in(password=pw)
+                        break
+                    except PasswordHashInvalidError:
+                        safe_print("  Wrong 2FA password. Try again.\n")
+                break
+            except RPCError as exc:
+                safe_print(f"  Login error: {exc}\n")
+
+        if restart_keys:
+            continue
+
+        me = await client.get_me()
+        return client, me, target_bot
 
 
 async def run_live_chat(target_override: str | None = None) -> None:
-    api_id, api_hash, default_target, session_name = ensure_credentials()
+    client, me, default_target = await connect_and_authorize()
     target = target_override or default_target
     if not target.startswith("@"):
         target = f"@{target}"
@@ -176,13 +290,10 @@ async def run_live_chat(target_override: str | None = None) -> None:
         os.getenv("SAVE_TRANSCRIPT_LOG"), True
     )
 
-    client = TelegramClient(str(BASE_DIR / session_name), api_id, api_hash)
-    me = await ensure_logged_in(client)
-
     try:
         entity = await client.get_entity(target)
     except Exception as exc:
-        print(f"Error: Could not find Telegram bot {target}: {exc}", file=sys.stderr)
+        safe_print(f"Error: Could not find Telegram bot {target}: {exc}")
         await client.disconnect()
         sys.exit(1)
 
@@ -191,39 +302,56 @@ async def run_live_chat(target_override: str | None = None) -> None:
         "entity": entity,
         "last_msg": None,
         "last_buttons": [],
+        "seen_ids": set(),
     }
 
     prompt_str = lambda: f"you -> {state['target']}> "
 
+    def handle_incoming(msg: Any, edited: bool = False) -> None:
+        if not edited and msg.id in state["seen_ids"]:
+            return
+        state["seen_ids"].add(msg.id)
+        log_history("EDIT" if edited else "RECV", state["target"], msg.raw_text or "(media)", save_log)
+        state["last_msg"] = msg
+        state["last_buttons"] = render_bot_message(
+            state["target"], msg, max_lines, edited=edited
+        )
+
     @client.on(events.NewMessage(incoming=True))
     async def on_new_message(event: Any) -> None:
-        if event.chat_id != state["entity"].id:
-            return
-        log_history("RECV", state["target"], event.raw_text or "(media)", save_log)
-        state["last_msg"] = event.message
-        state["last_buttons"] = render_bot_message(
-            state["target"], event.message, max_lines, edited=False
-        )
-        print(prompt_str(), end="", flush=True)
+        try:
+            bot_id = state["entity"].id
+            if event.chat_id != bot_id and event.sender_id != bot_id:
+                return
+            handle_incoming(event.message, edited=False)
+            safe_print(prompt_str(), end="", flush=True)
+        except Exception as exc:
+            safe_print(f"\n[Notice] Could not display reply: {exc}", flush=True)
 
     @client.on(events.MessageEdited(incoming=True))
     async def on_edited_message(event: Any) -> None:
-        if event.chat_id != state["entity"].id:
-            return
-        log_history("EDIT", state["target"], event.raw_text or "(media)", save_log)
-        state["last_msg"] = event.message
-        state["last_buttons"] = render_bot_message(
-            state["target"], event.message, max_lines, edited=True
-        )
-        print(prompt_str(), end="", flush=True)
+        try:
+            bot_id = state["entity"].id
+            if event.chat_id != bot_id and event.sender_id != bot_id:
+                return
+            handle_incoming(event.message, edited=True)
+            safe_print(prompt_str(), end="", flush=True)
+        except Exception as exc:
+            safe_print(f"\n[Notice] Could not display edited reply: {exc}", flush=True)
 
-    print("\n==================================================")
-    print(f"  Setup Successful! Logged in as: {me.first_name or ''} (ID: {me.id})")
-    print(f"  Connected Bot : {state['target']}")
-    print("==================================================")
-    print("Type ANY command or random text message to send to the bot.")
-    print("Replies appear automatically right here in your terminal.")
-    print("Commands: '!click <n>' press button | '!history' last 5 replies | 'exit' quit\n")
+    # Sync dialogs once so Telethon starts receiving live updates immediately
+    try:
+        await client.get_dialogs(limit=5)
+    except Exception:
+        pass
+
+    safe_print("\n==================================================")
+    safe_print(f"  Setup Successful! Logged in as: {me.first_name or ''} (ID: {me.id})")
+    safe_print(f"  Connected Bot : {state['target']} (Bot ID: {entity.id})")
+    safe_print("==================================================")
+    safe_print("Tip: Send /start first if this is your first chat with the bot.")
+    safe_print("Type ANY command or random text message and press Enter.")
+    safe_print("Helpers: '!click <n>' press button | '!history' last 5 msgs | '!reset' reset login | 'exit' quit\n")
 
     try:
         while True:
@@ -238,11 +366,28 @@ async def run_live_chat(target_override: str | None = None) -> None:
             if msg_text.lower() in {"exit", "quit"}:
                 break
 
+            if msg_text == "!reset":
+                safe_print("Clearing saved .env and session files...")
+                await client.disconnect()
+                for f in BASE_DIR.glob("*.session*"):
+                    try:
+                        f.unlink()
+                    except OSError:
+                        pass
+                try:
+                    ENV_FILE.unlink(missing_ok=True)
+                except OSError:
+                    pass
+                safe_print("Reset complete. Restart start.bat / start.sh to login again.")
+                return
+
             if msg_text == "!history":
                 recent = await client.get_messages(state["entity"], limit=5)
+                if not recent:
+                    safe_print("  (No messages in this chat yet)")
                 for item in reversed(recent):
                     who = "YOU" if item.out else state["target"]
-                    print(f"  [{who}] {item.raw_text or '(media)'}")
+                    safe_print(f"  [{who}] {item.raw_text or '(media)'}")
                 continue
 
             if msg_text.startswith("!click "):
@@ -250,17 +395,17 @@ async def run_live_chat(target_override: str | None = None) -> None:
                 buttons = state["last_buttons"]
                 last_msg = state["last_msg"]
                 if not last_msg or not buttons:
-                    print("No inline buttons on the last bot reply.")
+                    safe_print("No inline buttons on the last bot reply.")
                     continue
                 if not idx_raw.isdigit() or not (1 <= int(idx_raw) <= len(buttons)):
-                    print(f"Enter a number between 1 and {len(buttons)}.")
+                    safe_print(f"Enter a number between 1 and {len(buttons)}.")
                     continue
                 idx = int(idx_raw) - 1
                 try:
                     await last_msg.click(idx)
-                    print(f"-> Pressed button [{idx_raw}] ({getattr(buttons[idx], 'text', '')})")
+                    safe_print(f"-> Pressed button [{idx_raw}] ({getattr(buttons[idx], 'text', '')})")
                 except Exception as exc:
-                    print(f"Button click failed: {exc}", file=sys.stderr)
+                    safe_print(f"Button click failed: {exc}")
                 continue
 
             if msg_text.startswith("!target "):
@@ -274,27 +419,48 @@ async def run_live_chat(target_override: str | None = None) -> None:
                         state["entity"] = new_entity
                         state["last_msg"] = None
                         state["last_buttons"] = []
-                        print(f"Switched live chat to {new_t}")
+                        state["seen_ids"] = set()
+                        safe_print(f"Switched live chat to {new_t}")
                     except Exception as exc:
-                        print(f"Could not switch to {new_t}: {exc}")
+                        safe_print(f"Could not switch to {new_t}: {exc}")
                 continue
 
             try:
-                await client.send_message(state["entity"], msg_text)
+                sent = await client.send_message(state["entity"], msg_text)
                 log_history("SENT", state["target"], msg_text, save_log)
+                safe_print(f"  [Sent to {state['target']} · msg #{sent.id}] waiting for reply...", flush=True)
+
+                # Actively poll briefly as a fallback in case push updates are delayed
+                got_reply = False
+                for _ in range(8):
+                    await asyncio.sleep(0.5)
+                    recent_msgs = await client.get_messages(state["entity"], min_id=sent.id, limit=5)
+                    incoming_new = [m for m in reversed(recent_msgs) if not m.out and m.id not in state["seen_ids"]]
+                    if incoming_new:
+                        for reply_msg in incoming_new:
+                            handle_incoming(reply_msg, edited=False)
+                        got_reply = True
+                        break
+                    if any(m.id in state["seen_ids"] for m in recent_msgs if not m.out):
+                        got_reply = True
+                        break
+
+                if not got_reply:
+                    safe_print(f"  (Message delivered to {state['target']}. Still listening — if the bot replies later it will appear here.)")
+
                 await asyncio.sleep(cooldown)
             except FloodWaitError as exc:
-                print(f"Telegram FloodWait: waiting {exc.seconds}s...", file=sys.stderr)
+                safe_print(f"Telegram FloodWait: waiting {exc.seconds}s...")
                 await asyncio.sleep(exc.seconds)
             except RPCError as exc:
-                print(f"Telegram error: {exc}", file=sys.stderr)
+                safe_print(f"Telegram error: {exc}")
     finally:
         await client.disconnect()
-        print("\nDisconnected cleanly.")
+        safe_print("\nDisconnected cleanly.")
 
 
 async def run_single_send(message: str, target_override: str | None = None) -> None:
-    api_id, api_hash, default_target, session_name = ensure_credentials()
+    client, _, default_target = await connect_and_authorize()
     target = target_override or default_target
     if not target.startswith("@"):
         target = f"@{target}"
@@ -305,20 +471,23 @@ async def run_single_send(message: str, target_override: str | None = None) -> N
         os.getenv("SAVE_TRANSCRIPT_LOG"), True
     )
 
-    client = TelegramClient(str(BASE_DIR / session_name), api_id, api_hash)
-    await ensure_logged_in(client)
-
     try:
-        async with client.conversation(target, timeout=timeout_sec) as conv:
-            await conv.send_message(message)
-            log_history("SENT", target, message, save_log)
-            print(f"-> Sent to {target}: {message}")
-            try:
-                reply = await conv.get_response()
-                log_history("RECV", target, reply.raw_text or "(media)", save_log)
-                render_bot_message(target, reply, max_lines)
-            except asyncio.TimeoutError:
-                print(f"(No reply from {target} within {timeout_sec:.0f}s)")
+        entity = await client.get_entity(target)
+        sent = await client.send_message(entity, message)
+        log_history("SENT", target, message, save_log)
+        safe_print(f"-> Sent to {target} (msg #{sent.id}): {message}")
+
+        deadline = asyncio.get_running_loop().time() + timeout_sec
+        while asyncio.get_running_loop().time() < deadline:
+            await asyncio.sleep(0.5)
+            replies = await client.get_messages(entity, min_id=sent.id, limit=5)
+            incoming = [m for m in reversed(replies) if not m.out]
+            if incoming:
+                for reply in incoming:
+                    log_history("RECV", target, reply.raw_text or "(media)", save_log)
+                    render_bot_message(target, reply, max_lines)
+                return
+        safe_print(f"(Message delivered to {target}, but no reply arrived within {timeout_sec:.0f}s)")
     finally:
         await client.disconnect()
 
